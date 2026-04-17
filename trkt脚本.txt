@@ -1,0 +1,1097 @@
+-- ==========================================
+-- TRKT脚本 · WasUI专业版 v5.0
+-- 使用: WasUI库完整UI集成
+-- 修复: 无限体力路径使用正确截图路径
+-- 修复: 模式显示每5秒自动刷新
+-- 新增: 模式显示增加手动刷新按钮
+-- 修复: 确保所有UI功能正常工作
+-- 版本: v5.0
+-- 关于: QQ:3819176694
+-- ==========================================
+
+-- 1. 加载WasUI库
+local WasUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/WasKKal/WasUI-For-Roblox/main/WasUI.lua", true))()
+
+-- 设置默认主题
+WasUI:SetDefaultTheme("Dark")
+
+-- 创建配置文件夹
+local cfg = WasUI:CreateFolder("TRKT_Config")
+
+-- 2. 保留TRKT所有核心服务和变量
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- 3. 原TRKT防踢保护
+local oldNamecall
+oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+    if getnamecallmethod() == "Kick" and self == LocalPlayer then
+        return wait(math.huge)
+    end
+    return oldNamecall(self, ...)
+end)
+
+-- 4. 核心状态
+local state = {
+    God = false,
+    ESP = false,
+    Speed = false,
+    Noclip = false,
+    RemoveAOE = false,
+    RainbowESP = false,
+    InfiniteJump = false,
+    AntiAFK = false,
+    ExpandHitbox = false,
+    InfiniteStamina = false
+}
+local espObjects = {}
+local originalTouchStates = {}
+local activeConnections = {}
+local originalSpeeds = {}
+local removedAOEAttachments = {}
+local expandedHitboxes = {}
+local originalJumpPower = {}
+local jumpConnection = nil
+local staminaConnection = nil
+local lastActivityTime = tick()
+local modeConnection = nil
+local modeLabel = nil
+local utilityModeLabel = nil
+local modeCheckTimer = 0
+
+-- 5. 连接管理函数
+local function addConnection(connection)
+    table.insert(activeConnections, connection)
+    return connection
+end
+
+local function clearConnections()
+    for _, conn in ipairs(activeConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    activeConnections = {}
+    if jumpConnection then
+        jumpConnection:Disconnect()
+        jumpConnection = nil
+    end
+    if staminaConnection then
+        staminaConnection:Disconnect()
+        staminaConnection = nil
+    end
+    if modeConnection then
+        modeConnection:Disconnect()
+        modeConnection = nil
+    end
+end
+
+-- 6. 修复的God Mode功能
+local function enableGodMode()
+    print("[TRKT] God Mode 启动防碰撞机制")
+    
+    local godConnection = RunService.Heartbeat:Connect(function()
+        if not state.God then return end
+        
+        local character = LocalPlayer.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") and part.CanTouch then
+                    if not originalTouchStates[part] then
+                        originalTouchStates[part] = part.CanTouch
+                    end
+                    part.CanTouch = false
+                end
+            end
+        end
+    end)
+    addConnection(godConnection)
+end
+
+local function disableGodMode()
+    print("[TRKT] God Mode 关闭")
+    for part, original in pairs(originalTouchStates) do
+        if part and part.Parent then
+            part.CanTouch = original
+        end
+    end
+    originalTouchStates = {}
+end
+
+-- 7. 加速功能
+local function enableSpeed()
+    print("[TRKT] 加速 启动固定65速度")
+    
+    local speedConnection = RunService.Heartbeat:Connect(function()
+        if not state.Speed then return end
+        
+        local character = LocalPlayer.Character
+        if character then
+            local humanoid = character:FindFirstChild("Humanoid")
+            if humanoid then
+                if not originalSpeeds[humanoid] then
+                    originalSpeeds[humanoid] = humanoid.WalkSpeed
+                end
+                humanoid.WalkSpeed = 65
+            end
+        end
+    end)
+    addConnection(speedConnection)
+end
+
+local function disableSpeed()
+    print("[TRKT] 加速 关闭")
+    local character = LocalPlayer.Character
+    if character then
+        local humanoid = character:FindFirstChild("Humanoid")
+        if humanoid and originalSpeeds[humanoid] then
+            humanoid.WalkSpeed = originalSpeeds[humanoid]
+        end
+    end
+end
+
+-- 8. 穿墙功能
+local function enableNoclip()
+    print("[TRKT] 穿墙 启动无碰撞模式")
+    
+    local noclipConnection = RunService.Stepped:Connect(function()
+        if not state.Noclip then return end
+        
+        local character = LocalPlayer.Character
+        if character then
+            for _, part in ipairs(character:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                end
+            end
+        end
+    end)
+    addConnection(noclipConnection)
+end
+
+local function disableNoclip()
+    print("[TRKT] 穿墙 关闭")
+    local character = LocalPlayer.Character
+    if character then
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = true
+            end
+        end
+    end
+end
+
+-- 9. ESP功能
+local function findRakeInWorkspace()
+    local rakes = {}
+    for _, obj in pairs(Workspace:GetChildren()) do
+        if obj.Name:lower():find("rake") or obj.Name:lower():find("the.rake") then
+            table.insert(rakes, obj)
+        end
+    end
+    return rakes
+end
+
+local function createESP(obj)
+    if espObjects[obj] then return end
+    
+    if obj:IsA("Model") then
+        local primaryPart = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+        if not primaryPart then return end
+        
+        local highlight = Instance.new("Highlight")
+        highlight.Name = "TRKT_ESP_Highlight"
+        highlight.FillColor = Color3.fromRGB(255, 0, 0)
+        highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+        highlight.FillTransparency = 0.5
+        highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        highlight.Parent = obj
+        
+        local billboard = Instance.new("BillboardGui")
+        billboard.Name = "TRKT_ESP_Distance"
+        billboard.Size = UDim2.new(0, 200, 0, 50)
+        billboard.StudsOffset = Vector3.new(0, 3, 0)
+        billboard.AlwaysOnTop = true
+        billboard.Enabled = true
+        billboard.Parent = primaryPart
+        
+        local distanceLabel = Instance.new("TextLabel")
+        distanceLabel.Size = UDim2.new(1, 0, 1, 0)
+        distanceLabel.BackgroundTransparency = 1
+        distanceLabel.Text = "距离: 计算中..."
+        distanceLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+        distanceLabel.Font = Enum.Font.GothamBold
+        distanceLabel.TextSize = 16
+        distanceLabel.Parent = billboard
+        
+        espObjects[obj] = {
+            highlight = highlight, 
+            billboard = billboard, 
+            distanceLabel = distanceLabel,
+            lastSeen = tick()
+        }
+    end
+end
+
+local function clearESP()
+    for _, espData in pairs(espObjects) do
+        if espData.highlight then
+            pcall(function() espData.highlight:Destroy() end)
+        end
+        if espData.billboard then
+            pcall(function() espData.billboard:Destroy() end)
+        end
+    end
+    espObjects = {}
+end
+
+local function startESP()
+    print("[TRKT] ESP系统启动")
+    
+    local lastScanTime = 0
+    local scanInterval = 0.3
+    
+    local espConnection = RunService.Heartbeat:Connect(function()
+        if not state.ESP then return end
+        
+        local now = tick()
+        if now - lastScanTime < scanInterval then return end
+        lastScanTime = now
+        
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        local rakes = findRakeInWorkspace()
+        
+        for _, rake in ipairs(rakes) do
+            if not espObjects[rake] then
+                createESP(rake)
+            else
+                if root and espObjects[rake].distanceLabel then
+                    local targetPos
+                    if rake:IsA("Model") then
+                        local primary = rake.PrimaryPart or rake:FindFirstChildWhichIsA("BasePart")
+                        targetPos = primary and primary.Position
+                    end
+                    if targetPos then
+                        local dist = (root.Position - targetPos).Magnitude
+                        espObjects[rake].distanceLabel.Text = "距离: " .. math.floor(dist) .. "米"
+                    end
+                end
+            end
+        end
+    end)
+    addConnection(espConnection)
+end
+
+-- 10. 彩虹ESP功能
+local function enableRainbowESP()
+    print("[TRKT] 彩虹ESP 启动彩虹颜色循环")
+    
+    local rainbowTime = 0
+    local rainbowSpeed = 3
+    
+    local rainbowConnection = RunService.Heartbeat:Connect(function(deltaTime)
+        if not state.RainbowESP then return end
+        
+        rainbowTime = rainbowTime + deltaTime * rainbowSpeed
+        local r = (math.sin(rainbowTime) + 1) / 2
+        local g = (math.sin(rainbowTime + math.pi/3) + 1) / 2
+        local b = (math.sin(rainbowTime + 2*math.pi/3) + 1) / 2
+        local rainbowColor = Color3.new(r, g, b)
+        
+        for obj, espData in pairs(espObjects) do
+            if espData.highlight then
+                espData.highlight.FillColor = rainbowColor
+                espData.highlight.OutlineColor = rainbowColor
+            end
+        end
+    end)
+    addConnection(rainbowConnection)
+end
+
+local function disableRainbowESP()
+    print("[TRKT] 彩虹ESP 恢复原始颜色")
+    for obj, espData in pairs(espObjects) do
+        if espData.highlight then
+            espData.highlight.FillColor = Color3.fromRGB(255, 0, 0)
+            espData.highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+        end
+    end
+end
+
+-- 11. 移除AOE伤害功能
+local function removeAOEAttacks()
+    print("[TRKT] 开始搜索并移除AOEAtt Attachment对象")
+    
+    local lastScanTime = 0
+    local scanInterval = 1.0
+    
+    local aoeConnection = RunService.Heartbeat:Connect(function()
+        if not state.RemoveAOE then return end
+        
+        local now = tick()
+        if now - lastScanTime < scanInterval then return end
+        lastScanTime = now
+        
+        for _, obj in pairs(Workspace:GetChildren()) do
+            if obj.Name:lower():find("the.rake") and obj:IsA("Model") then
+                for _, child in ipairs(obj:GetDescendants()) do
+                    if child.Name == "AOEAtt" and child:IsA("Attachment") then
+                        if not removedAOEAttachments[child] then
+                            child:Destroy()
+                            removedAOEAttachments[child] = true
+                            print("[TRKT] 已移除AOEAtt Attachment对象: " .. child:GetFullName())
+                        end
+                    end
+                    
+                    if child.Name:lower():find("aoe") and (child:IsA("Script") or child:IsA("LocalScript")) then
+                        if not removedAOEAttachments[child] then
+                            child.Disabled = true
+                            removedAOEAttachments[child] = true
+                            print("[TRKT] 已禁用AOE脚本: " .. child.Name)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    addConnection(aoeConnection)
+end
+
+local function restoreAOEAttacks()
+    print("[TRKT] 恢复AOE攻击功能")
+    removedAOEAttachments = {}
+end
+
+-- 12. 扩大Rake碰撞箱功能
+local function expandRakeHitbox()
+    print("[TRKT] 扩大Rake碰撞箱 启动（5倍扩大）")
+    
+    local function createExpandedHitbox(rakeModel)
+        if expandedHitboxes[rakeModel] then return expandedHitboxes[rakeModel] end
+        
+        local primaryPart = rakeModel.PrimaryPart or rakeModel:FindFirstChildWhichIsA("BasePart")
+        if not primaryPart then return nil end
+        
+        local originalSize = primaryPart.Size
+        local originalTransparency = primaryPart.Transparency
+        local originalColor = primaryPart.Color
+        
+        local expandedSize = originalSize * 5
+        
+        primaryPart.Size = expandedSize
+        primaryPart.Transparency = 0.3
+        primaryPart.Color = Color3.fromRGB(255, 0, 0)
+        primaryPart.CanCollide = true
+        
+        local highlight = Instance.new("BoxHandleAdornment")
+        highlight.Name = "TRKT_ExpandedHitbox"
+        highlight.Adornee = primaryPart
+        highlight.AlwaysOnTop = true
+        highlight.ZIndex = 5
+        highlight.Size = expandedSize
+        highlight.Color3 = Color3.fromRGB(255, 0, 0)
+        highlight.Transparency = 0.5
+        highlight.Parent = primaryPart
+        
+        local hitboxData = {
+            primaryPart = primaryPart,
+            originalSize = originalSize,
+            originalTransparency = originalTransparency,
+            originalColor = originalColor,
+            expandedSize = expandedSize,
+            highlight = highlight
+        }
+        
+        expandedHitboxes[rakeModel] = hitboxData
+        return hitboxData
+    end
+    
+    local hitboxConnection = RunService.Heartbeat:Connect(function()
+        if not state.ExpandHitbox then return end
+        
+        local rakes = findRakeInWorkspace()
+        
+        for _, rake in ipairs(rakes) do
+            if not expandedHitboxes[rake] then
+                createExpandedHitbox(rake)
+            end
+        end
+    end)
+    
+    addConnection(hitboxConnection)
+end
+
+local function restoreRakeHitbox()
+    print("[TRKT] 恢复Rake碰撞箱")
+    for rake, hitboxData in pairs(expandedHitboxes) do
+        if hitboxData.primaryPart and hitboxData.primaryPart.Parent then
+            hitboxData.primaryPart.Size = hitboxData.originalSize
+            hitboxData.primaryPart.Transparency = hitboxData.originalTransparency
+            hitboxData.primaryPart.Color = hitboxData.originalColor
+        end
+        
+        if hitboxData.highlight then
+            pcall(function() hitboxData.highlight:Destroy() end)
+        end
+    end
+    expandedHitboxes = {}
+end
+
+-- 13. 无限跳功能
+local function enableInfiniteJump()
+    print("[TRKT] 无限跳 启动无限制跳跃")
+    
+    if jumpConnection then
+        jumpConnection:Disconnect()
+    end
+    
+    jumpConnection = UserInputService.JumpRequest:Connect(function()
+        if not state.InfiniteJump then return end
+        
+        local character = LocalPlayer.Character
+        if character then
+            local humanoid = character:FindFirstChild("Humanoid")
+            if humanoid then
+                if not originalJumpPower[humanoid] then
+                    originalJumpPower[humanoid] = humanoid.JumpPower
+                end
+                humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+            end
+        end
+    end)
+    
+    addConnection(jumpConnection)
+end
+
+local function disableInfiniteJump()
+    print("[TRKT] 无限跳 恢复原始跳跃")
+    for humanoid, originalPower in pairs(originalJumpPower) do
+        if humanoid and humanoid.Parent then
+            humanoid.JumpPower = originalPower
+        end
+    end
+    originalJumpPower = {}
+end
+
+-- 14. 无限体力功能
+local function enableInfiniteStamina()
+    print("[TRKT] 无限体力 启动，使用截图路径")
+    
+    local function findAndLockStamina()
+        local ClassChose = PlayerGui:FindFirstChild("ClassChose")
+        if not ClassChose then
+            print("[TRKT] 未找到 ClassChose")
+            return false
+        end
+        
+        local MainFrame = ClassChose:FindFirstChild("MainFrame")
+        if not MainFrame then
+            print("[TRKT] 未找到 MainFrame")
+            return false
+        end
+        
+        local INFRAAME = MainFrame:FindFirstChild("INFRAAME")
+        if not INFRAAME then
+            print("[TRKT] 未找到 INFRAAME")
+            return false
+        end
+        
+        local STATS = INFRAAME:FindFirstChild("STATS")
+        if not STATS then
+            print("[TRKT] 未找到 STATS")
+            return false
+        end
+        
+        local Stamina = STATS:FindFirstChild("Stamina")
+        if not Stamina then
+            print("[TRKT] 未找到 Stamina")
+            return false
+        end
+        
+        local CurrentStamina = Stamina:FindFirstChild("CurrentStamina")
+        if not CurrentStamina or not CurrentStamina:IsA("IntValue") then
+            print("[TRKT] 未找到 CurrentStamina 或类型错误")
+            return false
+        end
+        
+        print("[TRKT] 找到体力系统: " .. CurrentStamina:GetFullName())
+        print("[TRKT] 当前体力值: " .. tostring(CurrentStamina.Value))
+        
+        local maxValue = 100
+        CurrentStamina.Value = maxValue
+        
+        staminaConnection = CurrentStamina.Changed:Connect(function(newValue)
+            if not state.InfiniteStamina then return end
+            if newValue ~= maxValue then
+                CurrentStamina.Value = maxValue
+            end
+        end)
+        
+        return true
+    end
+    
+    if not findAndLockStamina() then
+        print("[TRKT] 警告：未找到体力系统，尝试备用路径")
+        
+        local function tryBackupPath()
+            for _, obj in pairs(PlayerGui:GetDescendants()) do
+                if obj.Name == "CurrentStamina" and obj:IsA("IntValue") then
+                    print("[TRKT] 找到备用体力系统: " .. obj:GetFullName())
+                    obj.Value = 100
+                    
+                    staminaConnection = obj.Changed:Connect(function(newValue)
+                        if not state.InfiniteStamina then return end
+                        if newValue ~= 100 then
+                            obj.Value = 100
+                        end
+                    end)
+                    return true
+                end
+            end
+            return false
+        end
+        
+        if not tryBackupPath() then
+            print("[TRKT] 错误：未找到任何体力系统")
+        end
+    end
+end
+
+local function disableInfiniteStamina()
+    print("[TRKT] 无限体力 关闭")
+    if staminaConnection then
+        staminaConnection:Disconnect()
+        staminaConnection = nil
+    end
+end
+
+-- 15. 传送功能
+local function teleportToShop()
+    for _, obj in pairs(Workspace:GetDescendants()) do
+        if obj.Name == "Shop" and obj:IsA("BasePart") then
+            local char = LocalPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if root then
+                root.CFrame = obj.CFrame + Vector3.new(0, 3, 0)
+                WasUI:Notify({Title = "传送成功", Content = "已传送到商店", Duration = 3})
+                return
+            end
+        end
+    end
+    WasUI:Notify({Title = "传送失败", Content = "未找到名为Shop的Part", Duration = 3})
+end
+
+local function teleportToMark()
+    for _, obj in pairs(Workspace:GetDescendants()) do
+        if obj.Name == "Mark" and obj:IsA("Model") then
+            local primary = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+            if primary then
+                local char = LocalPlayer.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if root then
+                    root.CFrame = primary.CFrame + Vector3.new(0, 3, 0)
+                    WasUI:Notify({Title = "传送成功", Content = "已传送到Mark", Duration = 3})
+                    return
+                end
+            end
+        end
+    end
+    WasUI:Notify({Title = "传送失败", Content = "未找到名为Mark的Model", Duration = 3})
+end
+
+local function teleportToRakoof()
+    print("[TRKT] 正在传送到Rakoof")
+    
+    local rakeFound = false
+    for _, obj in pairs(Workspace:GetDescendants()) do
+        if (obj.Name == "The_Rake" or obj.Name == "Rake") and obj:IsA("BasePart") then
+            rakeFound = true
+            local char = LocalPlayer.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            if root then
+                root.CFrame = obj.CFrame + Vector3.new(0, 5, 0)
+                WasUI:Notify({Title = "传送成功", Content = "已传送到Rakoof", Duration = 3})
+                return
+            end
+        end
+    end
+    
+    if not rakeFound then
+        for _, obj in pairs(Workspace:GetDescendants()) do
+            if (obj.Name == "The_Rake" or obj.Name == "Rake") and obj:IsA("Model") then
+                local primary = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart")
+                if primary then
+                    rakeFound = true
+                    local char = LocalPlayer.Character
+                    local root = char and char:FindFirstChild("HumanoidRootPart")
+                    if root then
+                        root.CFrame = primary.CFrame + Vector3.new(0, 5, 0)
+                        WasUI:Notify({Title = "传送成功", Content = "已传送到Rakoof (Model)", Duration = 3})
+                        return
+                    end
+                end
+            end
+        end
+    end
+    
+    if not rakeFound then
+        WasUI:Notify({Title = "传送失败", Content = "未找到名为The_Rake或Rake的对象", Duration = 3})
+    end
+end
+
+-- 16. 防挂机功能
+local function enableAntiAFK()
+    print("[TRKT] 防挂机踢出 启动防AFK机制")
+    
+    local lastActivityTime = tick()
+    
+    local antiAFKConnection = RunService.Heartbeat:Connect(function()
+        if not state.AntiAFK then return end
+        
+        local now = tick()
+        if now - lastActivityTime > 20 then
+            lastActivityTime = now
+            pcall(function() LocalPlayer:RequestMove(Vector3.new(0, 0, 0)) end)
+        end
+    end)
+    
+    addConnection(antiAFKConnection)
+end
+
+local function disableAntiAFK()
+    print("[TRKT] 防挂机踢出 关闭")
+end
+
+-- 17. 模式显示功能
+local function getHourSelectedObject()
+    local theRake = Workspace:FindFirstChild("The_Rake")
+    if theRake then
+        return theRake:FindFirstChild("HourSelected")
+    end
+    return nil
+end
+
+local function updateModeDisplay()
+    local hourSelected = getHourSelectedObject()
+    local modeText = "模式: "
+    
+    if hourSelected and hourSelected:IsA("StringValue") then
+        modeText = modeText .. tostring(hourSelected.Value)
+    else
+        modeText = modeText .. "未找到"
+    end
+    
+    if modeLabel and modeLabel.Parent then
+        modeLabel.Text = modeText
+    end
+    
+    if utilityModeLabel and utilityModeLabel.Parent then
+        utilityModeLabel.Text = modeText
+    end
+    
+    return modeText
+end
+
+local function manualRefreshMode()
+    print("[TRKT] 手动刷新模式显示")
+    local modeText = updateModeDisplay()
+    WasUI:Notify({Title = "模式刷新", Content = "当前模式: " .. modeText, Duration = 3})
+    return modeText
+end
+
+local function startModeDisplay()
+    print("[TRKT] 模式显示 启动（5秒自动刷新 + 手动刷新）")
+    
+    if modeConnection then
+        modeConnection:Disconnect()
+    end
+    
+    -- 创建屏幕模式标签
+    modeLabel = Instance.new("TextLabel")
+    modeLabel.Name = "TRKT_ModeDisplay"
+    modeLabel.Size = UDim2.new(0, 200, 0, 35)
+    modeLabel.Position = UDim2.new(0.5, -100, 0.05, 0)
+    modeLabel.AnchorPoint = Vector2.new(0.5, 0)
+    modeLabel.BackgroundTransparency = 0.7
+    modeLabel.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+    modeLabel.BorderSizePixel = 1
+    modeLabel.BorderColor3 = Color3.fromRGB(255, 255, 255)
+    modeLabel.Text = "模式: 加载中..."
+    modeLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    modeLabel.Font = Enum.Font.SourceSansBold
+    modeLabel.TextSize = 18
+    modeLabel.TextStrokeTransparency = 0.5
+    modeLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    modeLabel.TextXAlignment = Enum.TextXAlignment.Center
+    modeLabel.Visible = true
+    modeLabel.ZIndex = 10
+    modeLabel.Parent = PlayerGui
+    
+    local refreshInterval = 5
+    local lastRefreshTime = tick()
+    
+    modeConnection = RunService.Heartbeat:Connect(function(deltaTime)
+        local now = tick()
+        if now - lastRefreshTime >= refreshInterval then
+            lastRefreshTime = now
+            updateModeDisplay()
+        end
+    end)
+    
+    addConnection(modeConnection)
+    updateModeDisplay()
+end
+
+-- 18. 角色重生处理
+LocalPlayer.CharacterAdded:Connect(function(character)
+    task.wait(1)
+    print("[TRKT] 角色已重生，重新应用开启的功能")
+    clearConnections()
+    
+    if state.God then enableGodMode() end
+    if state.Speed then enableSpeed() end
+    if state.Noclip then enableNoclip() end
+    if state.RemoveAOE then removeAOEAttacks() end
+    if state.RainbowESP then enableRainbowESP() end
+    if state.ExpandHitbox then expandRakeHitbox() end
+    if state.InfiniteJump then enableInfiniteJump() end
+    if state.InfiniteStamina then enableInfiniteStamina() end
+    if state.AntiAFK then enableAntiAFK() end
+    if state.ESP then startESP() end
+    startModeDisplay()
+end)
+
+-- 19. 创建WasUI界面
+-- 设置窗口标题标签
+local titleTags = {
+    { text = "TRKT", backgroundColor = Color3.fromRGB(0,152,211), textColor = Color3.fromRGB(255,255,255) },
+    { text = "v5.0", backgroundColor = Color3.fromRGB(255,80,80), textColor = Color3.fromRGB(255,255,255) }
+}
+
+-- 创建主窗口
+local mainWindow = WasUI:CreateWindow("TRKT脚本", nil, nil, nil, true, titleTags)
+mainWindow:SetWelcome("TRKT功能已就绪 | 作者QQ: 3819176694")
+
+-- 设置收起按钮文字
+mainWindow:SetMinimizedText("TRKT Hub")
+
+-- 创建标签页
+local CombatTab = mainWindow:AddTab("战斗")
+local VisualTab = mainWindow:AddTab("视觉")
+local MoveTab = mainWindow:AddTab("移动")
+local UtilityTab = mainWindow:AddTab("工具")
+local AboutTab = mainWindow:AddTab("关于")
+
+-- 显示欢迎弹窗
+task.spawn(function()
+    task.wait(0.5)
+    WasUI:Popup({
+        title = "欢迎使用 TRKT脚本 v5.0",
+        titleIcon = "sparkles",
+        content = "TRKT脚本已加载完成！\n作者QQ: 3819176694\n请使用右下角齿轮按钮打开控制面板。",
+        confirmText = "知道了",
+        cancelText = "关闭",
+        onConfirm = function()
+            print("[TRKT] 用户关闭了欢迎弹窗")
+        end
+    })
+end)
+
+-- 20. 战斗标签页
+WasUI:CreateCategory(CombatTab, "战斗功能")
+
+WasUI:CreateToggleWithTitle(CombatTab, "无敌模式 (God Mode)", state.God, function(Toggled)
+    state.God = Toggled
+    if Toggled then
+        enableGodMode()
+        WasUI.CreateRainbowTextForFeature("无敌模式")
+    else
+        disableGodMode()
+        WasUI.DestroyRainbowTextForFeature("无敌模式")
+    end
+end, "GodMode", "无敌模式", nil, "trkt_godmode")
+
+WasUI:CreateToggleWithTitle(CombatTab, "移除AOE伤害 (移除AOEAtt)", state.RemoveAOE, function(Toggled)
+    state.RemoveAOE = Toggled
+    if Toggled then
+        removeAOEAttacks()
+        WasUI.CreateRainbowTextForFeature("移除AOE")
+    else
+        restoreAOEAttacks()
+        WasUI.DestroyRainbowTextForFeature("移除AOE")
+    end
+end, "RemoveAOE", "移除AOE", nil, "trkt_removeaoe")
+
+WasUI:CreateToggleWithTitle(CombatTab, "无限体力 (锁定100)", state.InfiniteStamina, function(Toggled)
+    state.InfiniteStamina = Toggled
+    if Toggled then
+        enableInfiniteStamina()
+        WasUI.CreateRainbowTextForFeature("无限体力")
+    else
+        disableInfiniteStamina()
+        WasUI.DestroyRainbowTextForFeature("无限体力")
+    end
+end, "InfiniteStamina", "无限体力", nil, "trkt_infinitestamina")
+
+WasUI:CreateToggleWithTitle(CombatTab, "扩大Rake碰撞箱 (5倍)", state.ExpandHitbox, function(Toggled)
+    state.ExpandHitbox = Toggled
+    if Toggled then
+        expandRakeHitbox()
+        WasUI.CreateRainbowTextForFeature("扩大碰撞箱")
+    else
+        restoreRakeHitbox()
+        WasUI.DestroyRainbowTextForFeature("扩大碰撞箱")
+    end
+end, "ExpandHitbox", "扩大碰撞箱", nil, "trkt_expandhitbox")
+
+WasUI:CreateToggleWithTitle(CombatTab, "防挂机踢出 (防AFK)", state.AntiAFK, function(Toggled)
+    state.AntiAFK = Toggled
+    if Toggled then
+        enableAntiAFK()
+        WasUI.CreateRainbowTextForFeature("防挂机")
+    else
+        disableAntiAFK()
+        WasUI.DestroyRainbowTextForFeature("防挂机")
+    end
+end, "AntiAFK", "防挂机", nil, "trkt_antiafk")
+
+-- 21. 视觉标签页
+WasUI:CreateCategory(VisualTab, "视觉增强")
+
+WasUI:CreateToggleWithTitle(VisualTab, "ESP显示 (带距离)", state.ESP, function(Toggled)
+    state.ESP = Toggled
+    if Toggled then
+        startESP()
+        WasUI.CreateRainbowTextForFeature("ESP")
+    else
+        clearESP()
+        WasUI.DestroyRainbowTextForFeature("ESP")
+    end
+end, "ESP", "ESP", nil, "trkt_esp")
+
+WasUI:CreateToggleWithTitle(VisualTab, "彩虹ESP (优化版)", state.RainbowESP, function(Toggled)
+    state.RainbowESP = Toggled
+    if Toggled then
+        enableRainbowESP()
+        WasUI.CreateRainbowTextForFeature("彩虹ESP")
+    else
+        disableRainbowESP()
+        WasUI.DestroyRainbowTextForFeature("彩虹ESP")
+    end
+end, "RainbowESP", "彩虹ESP", nil, "trkt_rainbowesp")
+
+-- 22. 移动标签页
+WasUI:CreateCategory(MoveTab, "移动功能")
+
+WasUI:CreateToggleWithTitle(MoveTab, "加速 (65速度)", state.Speed, function(Toggled)
+    state.Speed = Toggled
+    if Toggled then
+        enableSpeed()
+        WasUI.CreateRainbowTextForFeature("加速65")
+    else
+        disableSpeed()
+        WasUI.DestroyRainbowTextForFeature("加速65")
+    end
+end, "Speed", "加速65", nil, "trkt_speed")
+
+WasUI:CreateToggleWithTitle(MoveTab, "穿墙模式", state.Noclip, function(Toggled)
+    state.Noclip = Toggled
+    if Toggled then
+        enableNoclip()
+        WasUI.CreateRainbowTextForFeature("穿墙")
+    else
+        disableNoclip()
+        WasUI.DestroyRainbowTextForFeature("穿墙")
+    end
+end, "Noclip", "穿墙", nil, "trkt_noclip")
+
+WasUI:CreateToggleWithTitle(MoveTab, "无限跳", state.InfiniteJump, function(Toggled)
+    state.InfiniteJump = Toggled
+    if Toggled then
+        enableInfiniteJump()
+        WasUI.CreateRainbowTextForFeature("无限跳")
+    else
+        disableInfiniteJump()
+        WasUI.DestroyRainbowTextForFeature("无限跳")
+    end
+end, "InfiniteJump", "无限跳", nil, "trkt_infinitejump")
+
+-- 传送功能
+WasUI:CreateCategory(MoveTab, "传送功能")
+
+WasUI:CreateButton(MoveTab, "传送到商店 (Shop)", teleportToShop, UDim2.new(1, -20, 0, 35))
+
+WasUI:CreateButton(MoveTab, "传送到Mark", teleportToMark, UDim2.new(1, -20, 0, 35))
+
+WasUI:CreateButton(MoveTab, "传送到Rakoof (The_Rake)", teleportToRakoof, UDim2.new(1, -20, 0, 35))
+
+-- 23. 工具标签页
+WasUI:CreateCategory(UtilityTab, "模式显示")
+
+-- 使用WasUI原生标签替代手动创建
+local modeText = "模式: 加载中..."
+utilityModeLabel = WasUI:CreateLabel(UtilityTab, modeText, Color3.fromRGB(0, 255, 0))
+utilityModeLabel.Instance.TextXAlignment = Enum.TextXAlignment.Left
+utilityModeLabel.Instance.Size = UDim2.new(1, -20, 0, 40)
+utilityModeLabel.Instance.TextWrapped = true
+utilityModeLabel.Instance.Font = Enum.Font.SourceSansBold
+utilityModeLabel.Instance.TextSize = 20
+utilityModeLabel.Instance.BackgroundTransparency = 0.8
+utilityModeLabel.Instance.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+utilityModeLabel.Instance.BorderSizePixel = 1
+utilityModeLabel.Instance.BorderColor3 = Color3.fromRGB(100, 100, 100)
+utilityModeLabel.Instance.Parent = UtilityTab
+
+-- 创建按钮容器
+local buttonContainer = Instance.new("Frame")
+buttonContainer.Name = "ButtonContainer"
+buttonContainer.Size = UDim2.new(1, 0, 0, 60)
+buttonContainer.BackgroundTransparency = 1
+buttonContainer.Parent = UtilityTab
+
+-- 刷新按钮
+WasUI:CreateButton(UtilityTab, "🔄 手动刷新模式", function()
+    manualRefreshMode()
+end, UDim2.new(0.5, -5, 0, 30))
+
+-- 检查对象按钮
+WasUI:CreateButton(UtilityTab, "🔍 检查对象", function()
+    local theRake = Workspace:FindFirstChild("The_Rake")
+    local hourSelected = nil
+    
+    if theRake then
+        hourSelected = theRake:FindFirstChild("HourSelected")
+    end
+    
+    local msg = "检查结果:\n"
+    if theRake then
+        msg = msg .. "✅ The_Rake: 存在\n"
+        if hourSelected then
+            msg = msg .. "✅ HourSelected: 存在\n"
+            msg = msg .. "   当前值: " .. tostring(hourSelected.Value) .. "\n"
+            msg = msg .. "   类型: " .. hourSelected.ClassName
+        else
+            msg = msg .. "❌ HourSelected: 不存在"
+        end
+    else
+        msg = msg .. "❌ The_Rake: 不存在"
+    end
+    
+    WasUI:Notify({Title = "对象检查", Content = msg, Duration = 5})
+end, UDim2.new(0.5, -5, 0, 30))
+
+-- 刷新状态标签
+WasUI:CreateLabel(UtilityTab, "自动刷新: 每5秒", Color3.fromRGB(150, 150, 150))
+
+-- 功能说明
+WasUI:CreateLabel(UtilityTab, "功能说明:\n• 显示 The_Rake.HourSelected 的值\n• 每5秒自动刷新\n• 可手动刷新或检查对象", Color3.fromRGB(200, 200, 200))
+
+-- 24. 关于标签页
+local aboutText = [[📱 作者QQ: 3819176694
+📧 联系方式: 3819176694@qq.com
+
+✨ 主要功能 (v5.0):
+• 无敌模式 (God Mode)
+• ESP显示 (带距离显示)
+• 彩虹ESP (优化版)
+• 加速 (65速度)
+• 穿墙模式
+• 无限跳
+• 无限体力 (锁定为100) - 修复路径
+• 移除AOE伤害 (移除AOEAtt Attachment)
+• 扩大Rake碰撞箱 (5倍)
+• 防挂机踢出
+• 模式显示 (The_Rake.HourSelected) - 每5秒自动刷新 + 手动刷新
+• 传送商店 (Shop Part)
+• 传送Mark (Mark Model)
+• 传送到Rakoof (The_Rake)
+
+⚡ 修复内容 v5.0:
+• 修复无限体力路径: Workspace.Players.LocalPlayer.PlayerGui.ClassChose.MainFrame.INFRAAME.STATS.Stamina.CurrentStamina
+• 模式显示每5秒自动刷新
+• 新增手动刷新按钮
+• 新增检查对象功能
+• 移除夜视功能
+• 优化UI显示和功能稳定性
+
+⚠️ 重要警告:
+• 使用风险自负
+• 仅限个人学习使用]]
+
+WasUI:CreateLabel(AboutTab, aboutText, Color3.fromRGB(200, 200, 255))
+
+-- 一键控制按钮
+WasUI:CreateCategory(AboutTab, "快捷控制")
+
+WasUI:CreateButton(AboutTab, "✅ 一键开启所有功能", function()
+    print("[TRKT] 正在开启所有功能...")
+    
+    state.God = true; enableGodMode()
+    state.ESP = true; startESP()
+    state.RainbowESP = true; enableRainbowESP()
+    state.Speed = true; enableSpeed()
+    state.Noclip = true; enableNoclip()
+    state.InfiniteJump = true; enableInfiniteJump()
+    state.InfiniteStamina = true; enableInfiniteStamina()
+    state.RemoveAOE = true; removeAOEAttacks()
+    state.ExpandHitbox = true; expandRakeHitbox()
+    state.AntiAFK = true; enableAntiAFK()
+    
+    WasUI:Notify({Title = "功能控制", Content = "✅ 所有功能已开启", Duration = 3})
+end, UDim2.new(1, -20, 0, 35))
+
+WasUI:CreateButton(AboutTab, "❌ 一键关闭所有功能", function()
+    print("[TRKT] 正在关闭所有功能...")
+    
+    state.God = false; disableGodMode()
+    state.ESP = false; clearESP()
+    state.RainbowESP = false; disableRainbowESP()
+    state.Speed = false; disableSpeed()
+    state.Noclip = false; disableNoclip()
+    state.InfiniteJump = false; disableInfiniteJump()
+    state.InfiniteStamina = false; disableInfiniteStamina()
+    state.RemoveAOE = false; restoreAOEAttacks()
+    state.ExpandHitbox = false; restoreRakeHitbox()
+    state.AntiAFK = false; disableAntiAFK()
+    
+    WasUI:Notify({Title = "功能控制", Content = "✅ 所有功能已关闭", Duration = 3})
+end, UDim2.new(1, -20, 0, 35))
+
+-- 25. 启动模式显示
+startModeDisplay()
+
+-- 26. 完成提示
+print("=======================================")
+print("✅ TRKT脚本 v5.0 (WasUI版) 已加载完成")
+print("📞 作者QQ: 3819176694")
+print("✨ 主要功能:")
+print("   • 无敌模式")
+print("   • ESP显示 + 彩虹ESP")
+print("   • 加速 (65速度)")
+print("   • 穿墙模式")
+print("   • 无限跳")
+print("   • 无限体力 (修复路径)")
+print("   • 移除AOE伤害 (移除AOEAtt)")
+print("   • 扩大Rake碰撞箱 (5倍)")
+print("   • 防挂机踢出")
+print("   • 模式显示 (每5秒自动刷新 + 手动刷新)")
+print("   • 传送商店")
+print("   • 传送Mark")
+print("   • 传送到Rakoof")
+print("🎯 使用说明:")
+print("   • 模式显示在屏幕顶部中间")
+print("   • 可在'工具'标签页查看和刷新模式")
+print("   • 点击'手动刷新模式'立即更新")
+print("   • 点击'检查对象'查看路径状态")
+print("🎯 右下角齿轮按钮打开控制面板")
+print("=======================================")
+
+-- 显示完成通知
+task.wait(1)
+WasUI:Notify({Title = "TRKT脚本 v5.0", Content = "✅ 脚本加载成功！\n使用右下角齿轮按钮打开控制面板", Duration = 5})
